@@ -9,7 +9,9 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
+import "IconResolver.js" as IconResolver
 
 BarWidget {
   id: root
@@ -139,119 +141,19 @@ BarWidget {
     }
   }
 
-  // Dot-separated class segments, lowercased (e.g. "md.Obsidian" -> ["md", "obsidian"]).
-  function classSegments(value) {
-    return String(value || "").toLowerCase().split(".").filter(function(s) { return s.length > 0 })
+  IconIndex {
+    id: iconIndex
+    appLibrary: root.bar && root.bar.shell && root.bar.shell.appLibrary ? root.bar.shell.appLibrary : null
   }
 
-  // True if `needle` appears as a contiguous, whole-segment run inside `haystack`.
-  // Segment-based so "obs" doesn't match inside "md.obsidian.obsidian" the way a
-  // raw substring check would (that's how OBS Studio's StartupWMClass, "obs",
-  // used to get matched instead of Obsidian's).
-  function segmentsContain(haystack, needle) {
-    if (needle.length === 0 || needle.length > haystack.length) return false
-    for (var start = 0; start <= haystack.length - needle.length; start++) {
-      var match = true
-      for (var j = 0; j < needle.length; j++) {
-        if (haystack[start + j] !== needle[j]) { match = false; break }
-      }
-      if (match) return true
-    }
-    return false
-  }
-
-  // Omarchy webapps launch via `omarchy-launch-webapp <url>` (Chrome --app
-  // mode), which has no StartupWMClass at all - Chrome instead generates a
-  // class embedding the site's hostname (e.g. "chrome-discord.com__..." for
-  // https://discord.com/...). Extract that hostname from the entry's Exec so
-  // it can be matched against the live window class.
-  function webappHostname(entry) {
-    var exec = String(entry.execString || "")
-    var execMatch = exec.match(/omarchy-launch-(?:or-focus-)?webapp\s+"?(https?:\/\/[^\s"]+)/)
-    if (!execMatch) return ""
-    var hostMatch = execMatch[1].match(/^https?:\/\/([^\/]+)/)
-    if (!hostMatch) return ""
-    return hostMatch[1].replace(/^www\./, "").toLowerCase()
-  }
-
-  // org.omarchy.agent is a fixed class every coding agent CLI shares (see
-  // omarchy-agent), so there's no desktop entry to resolve an icon from.
-  // Only Claude and Codex ship a dedicated mark in the agents bar panel's own
-  // assets; any other/undetected agent falls back to Claude's, since it's
-  // Omarchy's default.
-  readonly property string agentIconsPath: "/usr/share/omarchy/shell/plugins/agents/assets/"
-  readonly property var knownAgentBinaries: ["claude", "codex", "copilot", "crush", "grok", "omp", "pi"]
-
-  function agentIconNameFor(binary) {
-    return binary === "codex" ? "codex" : "claude"
-  }
-
-  // omarchy-launch-tui defaults an unlabeled command's class to
-  // "org.omarchy.<binary>" (e.g. "org.omarchy.yazi" for `omarchy-launch-tui
-  // yazi`) unless the caller passes its own --app-id, as omarchy-agent does.
-  // That prefixed class never matches a real desktop entry or icon-theme
-  // name, so strip it back to the bare binary name to look up instead.
-  function tuiBinaryName(appId) {
-    var match = /^org\.omarchy\.(.+)$/.exec(String(appId || ""))
-    return match ? match[1] : ""
-  }
-
-  // A window picks its own app id, and the icon lookup doesn't treat it as a
-  // plain name: QIcon::fromTheme reads an absolute name as a file path, the
-  // theme loader joins it onto icon directories (so "../" escapes them), and
-  // Quickshell's icon provider parses "?path=" / "?fallback=" out of it. Only
-  // let a raw app id through as an icon name when it looks like one.
-  function isThemeIconName(value) {
-    return /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(String(value || ""))
-  }
-
-  // Descend up to 5 levels of children from the window's PID looking for a
-  // known agent binary (the window's own PID is usually the terminal
-  // emulator's, with the agent CLI running as its child/grandchild).
-  function agentDetectScript(pid) {
-    return "frontier=" + pid + "; for d in 1 2 3 4 5; do "
-      + "frontier=$(pgrep -P \"$frontier\" | tr '\\n' ',' | sed 's/,$//'); "
-      + "[ -z \"$frontier\" ] && break; "
-      + "for p in $(echo \"$frontier\" | tr ',' ' '); do "
-      + "c=$(ps -o comm= -p \"$p\" 2>/dev/null); "
-      + "case \"$c\" in " + root.knownAgentBinaries.join("|") + ") echo \"$c\"; exit 0;; esac; "
-      + "done; done"
-  }
-
-  // Match a running window back to the same desktop entry the app launcher
-  // menu would show for it, so icons stay consistent with the launcher.
+  // Match a running window back to the same desktop entry the app launcher and
+  // dock show for it, so icons stay consistent across the desktop.
   function findDesktopEntry(appId) {
-    if (!appId) return null
-
-    var lower = appId.toLowerCase()
-    var appSegments = classSegments(appId)
-    var values = DesktopEntries.applications.values || []
-    var i, entry, startupClass, hostname
-
-    // 1. Exact StartupWMClass match.
-    for (i = 0; i < values.length; i++) {
-      startupClass = String(values[i].startupClass || "").toLowerCase()
-      if (startupClass !== "" && startupClass === lower) return values[i]
-    }
-
-    // 2. StartupWMClass as a contiguous run of segments within the live app
-    // id (e.g. Obsidian ships "md.Obsidian" but the live window reports
-    // "md.obsidian.Obsidian").
-    for (i = 0; i < values.length; i++) {
-      startupClass = String(values[i].startupClass || "")
-      if (startupClass === "") continue
-      var startupSegments = classSegments(startupClass)
-      if (segmentsContain(appSegments, startupSegments) || segmentsContain(startupSegments, appSegments))
-        return values[i]
-    }
-
-    // 3. Omarchy webapp hostname match (Discord, WhatsApp, etc.).
-    for (i = 0; i < values.length; i++) {
-      hostname = webappHostname(values[i])
-      if (hostname !== "" && lower.indexOf(hostname) !== -1) return values[i]
-    }
-
-    return DesktopEntries.byId(appId) || DesktopEntries.heuristicLookup(appId) || null
+    return IconResolver.findDesktopEntry(
+      appId,
+      DesktopEntries.applications.values || [],
+      function(id) { return DesktopEntries.byId(id) || DesktopEntries.heuristicLookup(id) }
+    )
   }
 
   // Workspace numbers inherit the bar's font size. `fontSizeOffset` nudges
@@ -322,7 +224,7 @@ BarWidget {
           width: row.implicitWidth - Style.space(4)
           height: Math.min(parent.height, cell.iconSize + Style.space(4))
           radius: Style.space(3)
-          color: root.bar ? root.bar.barForeground : Color.foreground
+          color: root.bar ? root.bar.barForeground : Commons.Color.foreground
           visible: cell.shown
         }
 
@@ -336,7 +238,7 @@ BarWidget {
             Layout.alignment: Qt.AlignVCenter
             bar: root.bar
             text: cell.slot === root.slots ? "0:" : String(cell.slot) + ":"
-            foreground: cell.shown ? Color.bar.background : (root.bar ? root.bar.barForeground : Color.foreground)
+            foreground: cell.shown ? Commons.Color.bar.background : (root.bar ? root.bar.barForeground : Commons.Color.foreground)
             useActiveColor: false
             fontSize: root.numberFontSize
             opacity: cell.occupied || cell.shown ? 1 : 0.5
@@ -360,7 +262,7 @@ BarWidget {
             Repeater {
               model: cell.toplevels
 
-              Image {
+              WindowIcon {
                 id: icon
                 required property var modelData
 
@@ -372,45 +274,30 @@ BarWidget {
                 readonly property string windowTitle: modelData.title || ""
                 // Bar.showTooltip() only actually shows the tooltip if the target
                 // exposes a `tooltipHovered` property (see how WidgetButton does
-                // it) - a plain Image has none, so without this the call above
+                // it) - WindowIcon has none, so without this the call below
                 // silently no-ops every time.
                 readonly property bool tooltipHovered: hoverArea.containsMouse
 
-                // Unwrap omarchy-launch-tui's "org.omarchy.<binary>" convention
-                // (org.omarchy.agent is handled separately, see isAgentWindow) so
-                // lookups use the plain binary name a desktop entry or icon
-                // theme would actually recognize.
-                readonly property string lookupClass: (!isAgentWindow && windowClass.indexOf("org.omarchy.") === 0)
-                  ? root.tuiBinaryName(windowClass)
-                  : windowClass
-
-                // Resolve through the app's desktop entry first, same as the Omarchy
-                // app launcher menu does, since a window's app id often differs from
-                // the icon name in its .desktop file (e.g. Slack, Obsidian).
-                readonly property var desktopEntry: root.findDesktopEntry(lookupClass)
-                // A desktop entry's Icon= is trusted as is. The raw app id is
-                // not (see isThemeIconName): anything that doesn't look like an
-                // icon name gets the fixed generic icon instead.
-                readonly property string iconName: (desktopEntry && desktopEntry.icon) ? desktopEntry.icon
-                  : root.isThemeIconName(lookupClass) ? lookupClass
-                  : lookupClass !== "" ? "application-x-executable"
-                  : ""
-                readonly property string overridePath: isAgentWindow
-                  ? root.agentIconsPath + root.agentIconNameFor(detectedAgentBinary) + ".svg"
-                  : ""
+                // Resolve through the app's desktop entry first, same as the
+                // Omarchy dock and app launcher do, since a window's app id often
+                // differs from the icon name in its .desktop file (e.g. Slack,
+                // Obsidian, dedicated agent launchers).
+                readonly property var desktopEntry: isAgentWindow ? null : root.findDesktopEntry(windowClass)
+                readonly property var iconCandidates: IconResolver.iconCandidatesForWindow(
+                  windowClass,
+                  detectedAgentBinary,
+                  desktopEntry
+                )
 
                 width: cell.iconSize
                 height: cell.iconSize
-                source: overridePath !== "" ? Util.fileUrl(overridePath)
-                  : iconName !== "" ? Quickshell.iconPath(iconName, "application-x-executable") : ""
-                fillMode: Image.PreserveAspectFit
-                asynchronous: true
-                smooth: true
-                visible: status === Image.Ready
+                iconSize: cell.iconSize
+                source: iconCandidates.length > 0 ? iconIndex.iconSource(iconCandidates) : ""
+                visible: ready
 
                 Process {
                   running: icon.isAgentWindow && icon.windowPid > 0
-                  command: ["bash", "-c", root.agentDetectScript(icon.windowPid)]
+                  command: ["bash", "-c", IconResolver.agentDetectScript(icon.windowPid)]
                   stdout: SplitParser {
                     onRead: function(line) {
                       var trimmed = String(line || "").trim()
